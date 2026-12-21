@@ -1,0 +1,51 @@
+name: Publish ClubGG Time Machine
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'index.html'
+      - 'build.py'
+      - '.github/workflows/time-machine.yml'
+  schedule:
+    # The monitor usually samples at the start of each odd Dhaka hour.
+    - cron: '17 1-23/2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clubgg-time-machine-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate public dashboard from the monitoring workbook
+        env:
+          TRAFFIC_WORKBOOK_ID: ${{ secrets.TRAFFIC_WORKBOOK_ID }}
+        run: |
+          test -n "$TRAFFIC_WORKBOOK_ID"
+          mkdir -p _site
+          cp index.html _site/index.html
+          curl --fail --silent --show-error --location --retry 2 --max-time 90 \
+            "https://docs.google.com/spreadsheets/d/$TRAFFIC_WORKBOOK_ID/export?format=xlsx" \
+            --output "$RUNNER_TEMP/traffic.xlsx"
+          python3 build.py _site/traffic.json "$RUNNER_TEMP/traffic.xlsx"
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@v4
