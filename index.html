@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClubGG Time Machine · Active tables</title>
+<style>
+:root{color-scheme:light;--ink:#17273a;--muted:#4d6075;--line:#dae2ec;--blue:#1d579d;--paper:#f1f4f7}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.55 system-ui,sans-serif}
+main{max-width:1440px;margin:auto;padding:32px clamp(16px,4vw,54px)}
+header{display:flex;align-items:end;justify-content:space-between;gap:20px;flex-wrap:wrap;margin-bottom:18px}
+.brand{margin:0 0 3px;color:var(--blue);font-weight:650;font-size:12px;letter-spacing:.04em}
+h1{font-size:clamp(25px,4vw,36px);line-height:1.15;letter-spacing:-.045em;margin:0 0 8px}
+p{margin:0;color:var(--muted)}
+label{display:block;font-weight:650;margin-bottom:4px}
+select{min-width:min(245px,85vw);max-width:85vw;border:1px solid #aab9ca;border-radius:6px;background:#fff;color:var(--ink);padding:8px 32px 8px 10px;font:inherit}
+select:focus-visible,a:focus-visible,.scroll:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.panel{background:#fff;border:1px solid var(--line);border-radius:9px;padding:14px 15px 13px}
+.legend{display:flex;flex-wrap:wrap;gap:7px 10px;align-items:center;margin-bottom:10px;color:var(--muted);font-size:12px}
+.ramp{width:112px;height:8px;border-radius:2px;background:linear-gradient(90deg,#f1f6fb,#1d579d);border:1px solid #d4dfeb}
+.legend-key{margin-left:auto}
+.scroll{overflow-x:auto}
+table{width:100%;min-width:794px;border-collapse:separate;border-spacing:1px;table-layout:fixed;font-variant-numeric:tabular-nums}
+thead th{color:var(--muted);font-size:11px;font-weight:600;white-space:nowrap;padding:5px 1px}
+th,td{text-align:center}
+th.game,th.stake{text-align:left;padding-left:3px}
+th.game{width:54px}
+th.stake{width:72px}
+th.avg{width:53px}
+tbody th{font-size:12px;font-weight:650;white-space:nowrap}
+tbody th.stake{font-weight:500}
+td{height:28px;font:12px ui-monospace,SFMono-Regular,Consolas,monospace}
+td.avg{color:#344e6c}
+td.missing{color:#65768a;background:repeating-linear-gradient(135deg,#f3f5f8 0 3px,#e9eef4 3px 4px)}
+tr.group-start>*{border-top:2px solid #bac9da}
+#coverage{margin:10px 3px 0;font-size:12px}
+footer{margin-top:12px;font-size:12px;color:var(--muted)}
+a{color:var(--blue)}
+@media print{main{padding:0}.panel{border:0;padding:0}.scroll{overflow:visible}table{min-width:0}.legend-key{margin-left:0}td{print-color-adjust:exact}}
+.filters{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+.filters select{min-width:0;width:148px}.filters #club{width:230px}
+.filters button{font:inherit;padding:8px 12px;border:1px solid #aab9ca;border-radius:6px;background:white;color:var(--blue);cursor:pointer}
+th.game{width:166px}th.stake{width:82px}
+tr.kind-db th.game{color:var(--blue);padding-left:13px}
+tr.legacy th{color:var(--muted)}
+#freshness{margin-top:6px;font-size:12px}
+@media(max-width:550px){.filters{width:100%}.filters>div:first-child{width:100%}.filters #club{width:100%;max-width:none}.filters select{width:135px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div>
+    <p class="brand">ClubGG · Time Machine</p>
+    <h1>Active tables by time window</h1>
+    <p id="period">Dhaka time (UTC+6)</p>
+    <p id="freshness" role="status">Loading traffic data…</p>
+  </div>
+  <div class="filters" aria-label="Dashboard filters">
+    <div><label for="club">Club</label><select id="club" disabled></select></div>
+    <div><label for="from">From week</label><select id="from" disabled></select></div>
+    <div><label for="to">Through week</label><select id="to" disabled></select></div>
+    <button id="reset" type="button" disabled>All weeks</button>
+  </div>
+</header>
+<section class="panel" aria-label="Active table heatmap">
+  <div class="legend">
+    <span>0</span><span class="ramp" aria-hidden="true"></span><span id="peak">—</span>
+    <span>Average active tables</span><span class="legend-key">— No reading · 0.0 Recorded zero</span>
+  </div>
+  <div class="scroll" tabindex="0" role="region" aria-label="Scrollable table by game, big blind and time window">
+    <table id="heat" aria-label="Average active table counts by game, big blind and time window"></table>
+  </div>
+  <p id="coverage" aria-live="polite"></p>
+</section>
+<footer>
+  Each cell averages the recorded snapshots for this two-hour window across the selected weeks.
+  Double board is included in the all-tables row. Historical combined PLO and 20+ rows retain their original grouping.
+</footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const club = $('club'), from = $('from'), to = $('to'), reset = $('reset'), heat = $('heat');
+const order = ['NLH', 'PLO', 'PLO5', 'PLO6', 'PLO combined'];
+const kinds = ['all', 'db', 'legacy'];
+const collator = new Intl.Collator('en', {sensitivity:'base', numeric:true});
+const dateText = week => new Intl.DateTimeFormat('en-GB', {
+  day:'numeric', month:'short', year:'numeric', timeZone:'UTC',
+}).format(new Date(week + 'T00:00:00Z'));
+const timeText = new Intl.DateTimeFormat('en-GB', {
+  timeZone:'Asia/Dhaka', dateStyle:'medium', timeStyle:'short',
+});
+const windowLabel = i => [2*i, (2*i+2)%24].map(x => String(x).padStart(2,'0')).join('–');
+const normalize = name => name.normalize('NFKC').trim().toLowerCase();
+const display = (sum, n) => n ? (sum/n).toFixed(1) : '—';
+let data, allWeeks = true;
+
+function choices(select, options, value) {
+  select.replaceChildren(...options.map(([text, key]) => new Option(text, key)));
+  if (options.some(([,key]) => key === value)) select.value = value;
+}
+
+function aggregate(weeks, name) {
+  const result = new Map();
+  for (const [,clubs] of weeks) {
+    for (const [label, rows] of clubs) {
+      if (normalize(label) !== name) continue;
+      for (const [game, blind, kind, stats] of rows) {
+        const key = JSON.stringify([game, blind, kind]);
+        if (!result.has(key)) result.set(key, {game, blind, kind, stats:Array(24).fill(0)});
+        const target = result.get(key).stats;
+        stats.forEach((v, i) => { target[i] += v; });
+      }
+    }
+  }
+  // Keep pairs visible when only one member has measurements in the selected range.
+  for (const {game, blind, kind} of [...result.values()]) {
+    if (game === 'PLO combined' || kind === 'legacy') continue;
+    const other = kind === 'db' ? 'all' : 'db';
+    const key = JSON.stringify([game, blind, other]);
+    if (!result.has(key)) result.set(key, {game, blind, kind:other, stats:Array(24).fill(0)});
+  }
+  return [...result.values()].sort((a,b) =>
+    order.indexOf(a.game)-order.indexOf(b.game) || a.blind-b.blind || kinds.indexOf(a.kind)-kinds.indexOf(b.kind));
+}
+
+function render() {
+  const first = from.value, last = to.value;
+  const weeks = data.weeks.filter(([week]) => week >= first && week <= last);
+  $('period').textContent = (first === last ? 'Week of ' + dateText(first) :
+    dateText(first) + ' to ' + dateText(last) + ' · ' + weeks.length + ' weeks') + ' · Dhaka time (UTC+6)';
+  const rows = aggregate(weeks, club.value);
+  let peak = 0;
+  for (const {stats} of rows) {
+    for (let i=0; i<24; i+=2) if (stats[i+1]) peak = Math.max(peak, stats[i]/stats[i+1]);
+  }
+  $('peak').textContent = rows.some(r => r.stats.some((v,i) => i%2 && v)) ? peak.toFixed(1) : '—';
+  const head = heat.tHead ?? heat.createTHead();
+  head.replaceChildren();
+  const tr = head.insertRow();
+  ['Game','Big blind',...Array.from({length:12},(_,i)=>windowLabel(i)),'Avg'].forEach((label,i) => {
+    const th = document.createElement('th');
+    th.scope='col';
+    th.className=i===0?'game':i===1?'stake':i===14?'avg':'';
+    th.textContent=label;
+    tr.append(th);
+  });
+  const body = heat.tBodies[0] ?? heat.createTBody();
+  body.replaceChildren();
+  let previous;
+  for (const {game, blind, kind, stats} of rows) {
+    const row = body.insertRow();
+    if (previous && previous!==game) row.classList.add('group-start');
+    if (kind==='db') row.classList.add('kind-db');
+    if (kind==='legacy' || game==='PLO combined') row.classList.add('legacy');
+    previous=game;
+    const title=game==='PLO combined'?'PLO combined (historical)':
+      game+(kind==='db'?' (DB only)':' (including bomb pot)');
+    for (const [label, cls] of [[title,'game'],[String(blind)+(kind==='legacy'?'+':''),'stake']]) {
+      const th=document.createElement('th');
+      th.scope='row'; th.className=cls; th.textContent=label; row.append(th);
+    }
+    let total=0, samples=0;
+    for (let i=0; i<24; i+=2) {total+=stats[i]; samples+=stats[i+1];}
+    [...stats,total,samples].forEach((sum,i,summary)=>{
+      if (i%2) return;
+      const n=summary[i+1], td=row.insertCell();
+      td.textContent=display(sum,n);
+      const time = i===24?'All selected windows':windowLabel(i/2);
+      td.title = title+' · '+blind+' · '+time+' · '+(n? n+' recorded snapshot(s)':'No recorded snapshots');
+      if (i===24) td.classList.add('avg');
+      if (!n) td.classList.add('missing');
+      else if (i!==24) {
+        const light=97-61*Math.sqrt(peak ? sum/n/peak : 0);
+        td.style.backgroundColor='hsl(213 65% '+light+'%)';
+        if (light<52) td.style.color='white';
+      }
+    });
+  }
+  $('coverage').textContent=rows.length ? '' : 'No readings for this club in the selected weeks.';
+}
+
+function setData(next) {
+  const names = new Map();
+  const measured = new Set();
+  for (const [,clubs] of next.weeks) {
+    for (const [name, rows] of clubs) {
+      const key = normalize(name);
+      names.set(key, name);
+      if (rows.length) measured.add(key);
+    }
+  }
+  const opts = [...names.entries()].sort((a,b)=>collator.compare(a[1],b[1])).map(([key,name])=>[name,key]);
+  const dates=next.weeks.map(([week])=>[dateText(week),week]);
+  const first=dates[0][1], last=dates.at(-1)[1];
+  const initialClub = opts.find(([,key]) => measured.has(key))?.[1];
+  choices(club,opts,club.value || initialClub);
+  choices(from,dates,allWeeks?first:from.value || first);
+  choices(to,dates,allWeeks?last:to.value || last);
+  if (from.value>to.value) to.value=from.value;
+  [club,from,to,reset].forEach(el=>{el.disabled=false;});
+  data=next;
+  $('freshness').textContent='Data refreshed '+timeText.format(new Date(data.updated))+' Dhaka';
+  render();
+}
+
+from.addEventListener('change',()=>{allWeeks=false;if(from.value>to.value)to.value=from.value;render();});
+to.addEventListener('change',()=>{allWeeks=false;if(to.value<from.value)from.value=to.value;render();});
+club.addEventListener('change',render);
+reset.addEventListener('click',()=>{allWeeks=true;setData(data);});
+
+async function refresh() {
+  try {
+    const embedded=$('traffic-data');
+    const response=embedded ? null : await fetch('traffic.json',{cache:'no-cache'});
+    if (response && !response.ok) throw Error('Traffic data unavailable');
+    const next=embedded ? JSON.parse(embedded.textContent) : await response.json();
+    if (!next.weeks?.length) throw Error('No weekly data');
+    if (next.updated!==data?.updated || $('freshness').textContent.startsWith('Refresh failed')) setData(next);
+  } catch {
+    $('freshness').textContent=data
+      ? 'Refresh failed. Showing data from '+timeText.format(new Date(data.updated))+' Dhaka.'
+      : 'Traffic data is unavailable. Try refreshing this page.';
+  }
+}
+refresh();
+setInterval(refresh, 5*60*1000);
+</script>
+</body>
+</html>
