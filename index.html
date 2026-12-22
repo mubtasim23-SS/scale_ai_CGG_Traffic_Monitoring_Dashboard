@@ -41,6 +41,17 @@ a{color:var(--blue)}
 @media print{main{padding:0}.panel{border:0;padding:0}.scroll{overflow:visible}table{min-width:0}.legend-key{margin-left:0}td{print-color-adjust:exact}}
 .filters{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
 .filters select{min-width:0;width:148px}.filters #club{width:230px}
+.filter-label{display:block;font-weight:650;margin-bottom:4px}
+.game-filter{position:relative}
+.game-filter summary{width:172px;border:1px solid #aab9ca;border-radius:6px;background:#fff;padding:8px 10px;cursor:pointer}
+.game-filter summary:focus-visible,.game-filter input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.game-options{position:absolute;z-index:2;top:calc(100% + 5px);right:0;width:min(245px,calc(100vw - 32px));margin:0;padding:8px;border:1px solid var(--line);border-radius:7px;background:#fff;box-shadow:0 6px 22px #17273a24}
+.game-options label{display:flex;align-items:center;gap:8px;margin:0;padding:4px;font-weight:500;cursor:pointer}
+.game-options input{margin:0;accent-color:var(--blue)}
+.game-options .game-all,.game-options .game-historical{font-weight:650}
+.game-options .game-all{padding-bottom:6px;margin-bottom:3px;border-bottom:1px solid var(--line)}
+.game-options .game-historical{padding-top:6px;margin-top:3px;border-top:1px solid var(--line)}
+@media(max-width:650px){.game-options{left:0;right:auto}}
 .filters button{font:inherit;padding:8px 12px;border:1px solid #aab9ca;border-radius:6px;background:white;color:var(--blue);cursor:pointer}
 th.game{width:166px}th.stake{width:82px}
 tr.kind-db th.game{color:var(--blue);padding-left:13px}
@@ -62,6 +73,15 @@ tr.legacy th{color:var(--muted)}
     <div><label for="club">Club</label><select id="club" disabled></select></div>
     <div><label for="from">From week</label><select id="from" disabled></select></div>
     <div><label for="to">Through week</label><select id="to" disabled></select></div>
+    <div>
+      <span class="filter-label">Game types</span>
+      <details id="game-filter" class="game-filter">
+        <summary><span id="game-selection">All game types</span></summary>
+        <fieldset id="game-options" class="game-options" aria-label="Game types">
+          <label class="game-all"><input id="select-games" type="checkbox" checked> Select all</label>
+        </fieldset>
+      </details>
+    </div>
     <button id="reset" type="button" disabled>All weeks</button>
   </div>
 </header>
@@ -85,6 +105,34 @@ const $ = id => document.getElementById(id);
 const club = $('club'), from = $('from'), to = $('to'), reset = $('reset'), heat = $('heat');
 const order = ['NLH', 'PLO', 'PLO5', 'PLO6', 'PLO combined'];
 const kinds = ['all', 'db', 'legacy'];
+const combined = 'PLO combined';
+const gameFilter = $('game-filter');
+const gameOptions = $('game-options');
+const selectGames = $('select-games');
+const gameLabel = (game, kind) => game === combined ? 'PLO combined (historical)' :
+  game + (kind === 'db' ? ' (DB only)' : ' (including bomb pot)');
+const gameKey = (game, kind) => game === combined ? combined : game + ':' + (kind === 'db' ? 'db' : 'all');
+const gameChoices = order.flatMap(game => (game === combined ? ['legacy'] : ['all', 'db']).map(kind => {
+  const label = document.createElement('label');
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.value = gameKey(game, kind);
+  input.checked = true;
+  if (game === combined) label.className = 'game-historical';
+  label.append(input, gameLabel(game, kind));
+  gameOptions.append(label);
+  return input;
+}));
+const selectedGames = () => new Set(gameChoices.filter(input => input.checked).map(input => input.value));
+
+function applyGameFilter() {
+  const count = selectedGames().size;
+  selectGames.checked = count === gameChoices.length;
+  selectGames.indeterminate = count > 0 && count < gameChoices.length;
+  $('game-selection').textContent = selectGames.checked ? 'All game types' :
+    count === 0 ? 'No game types' : count + (count === 1 ? ' game type' : ' game types');
+  if (data) render();
+}
 const collator = new Intl.Collator('en', {sensitivity:'base', numeric:true});
 const dateText = week => new Intl.DateTimeFormat('en-GB', {
   day:'numeric', month:'short', year:'numeric', timeZone:'UTC',
@@ -131,7 +179,9 @@ function render() {
   const weeks = data.weeks.filter(([week]) => week >= first && week <= last);
   $('period').textContent = (first === last ? 'Week of ' + dateText(first) :
     dateText(first) + ' to ' + dateText(last) + ' · ' + weeks.length + ' weeks') + ' · Dhaka time (UTC+6)';
-  const rows = aggregate(weeks, club.value);
+  const activeGames = selectedGames();
+  const availableRows = aggregate(weeks, club.value);
+  const rows = availableRows.filter(({game, kind}) => activeGames.has(gameKey(game, kind)));
   let peak = 0;
   for (const {stats} of rows) {
     for (let i=0; i<24; i+=2) if (stats[i+1]) peak = Math.max(peak, stats[i]/stats[i+1]);
@@ -156,8 +206,7 @@ function render() {
     if (kind==='db') row.classList.add('kind-db');
     if (kind==='legacy' || game==='PLO combined') row.classList.add('legacy');
     previous=game;
-    const title=game==='PLO combined'?'PLO combined (historical)':
-      game+(kind==='db'?' (DB only)':' (including bomb pot)');
+    const title = gameLabel(game, kind);
     for (const [label, cls] of [[title,'game'],[String(blind)+(kind==='legacy'?'+':''),'stake']]) {
       const th=document.createElement('th');
       th.scope='row'; th.className=cls; th.textContent=label; row.append(th);
@@ -179,7 +228,11 @@ function render() {
       }
     });
   }
-  $('coverage').textContent=rows.length ? '' : 'No readings for this club in the selected weeks.';
+  let message = '';
+  if (!activeGames.size) message = 'Select at least one game type.';
+  else if (!availableRows.length) message = 'No readings for this club in the selected weeks.';
+  else if (!rows.length) message = 'No rows match the selected game types for this club and week range.';
+  $('coverage').textContent = message;
 }
 
 function setData(next) {
@@ -210,6 +263,21 @@ from.addEventListener('change',()=>{allWeeks=false;if(from.value>to.value)to.val
 to.addEventListener('change',()=>{allWeeks=false;if(to.value<from.value)from.value=to.value;render();});
 club.addEventListener('change',render);
 reset.addEventListener('click',()=>{allWeeks=true;setData(data);});
+gameOptions.addEventListener('change', event => {
+  if (event.target === selectGames) {
+    gameChoices.forEach(input => { input.checked = selectGames.checked; });
+  }
+  applyGameFilter();
+});
+document.addEventListener('click', event => {
+  if (gameFilter.open && !gameFilter.contains(event.target)) gameFilter.open = false;
+});
+gameFilter.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && gameFilter.open) {
+    gameFilter.open = false;
+    gameFilter.querySelector('summary').focus();
+  }
+});
 
 async function refresh() {
   try {
